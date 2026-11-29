@@ -1,69 +1,75 @@
-// JSPI sync_wait smoke: sync_wait's run_loop parks the wasm stack on the
-// JSPI import; a browser timer then finish()es the loop -- the only way the
-// parked wait_for_item() can return is the park/resolve pair this change
-// adds. Without JSPI the program hangs (which is the negative result).
+// JSPI sync_wait smoke: a browser timer completes a minimal sender. The main
+// runtime must park with JSPI, resume when the receiver completes, and finish
+// sync_wait on the original thread.
 //
-// The suspension requires main to be on a WebAssembly.promising chain:
-// emscripten's default ASYNCIFY_EXPORTS already includes main under -sJSPI,
-// so the app-side needs no entry glue. IMPORTANT: never defer the
-// sync_wait into an emscripten_async_call/setTimeout callback -- a timer
-// callback enters wasm on a non-promising stack and the suspend throws
-// SuspendError.
-//
-// Build (from emsdk):
-//   emcc -std=c++23 -sJSPI -sSINGLE_FILE -DSTDEXEC_EMSCRIPTEN_JSPI=1
-//        -I <stdexec>/include jspi_smoke.cpp -o jspi_smoke.html
-// Verify (chrome --headless=new + CDP driver; title carries the trail:
-//   "... M2-main M3-parking M4-resumed -PASS" and body ends PASS-JSPI):
-//   node cdp_check.mjs <url> 6000
+// Build with Emscripten 6.0:
+//   em++ -std=c++23 -sJSPI -DSTDEXEC_EMSCRIPTEN_JSPI=1 \
+//     -sINVOKE_RUN=0 -sJSPI_EXPORTS='["_main"]' \
+//     -sEXPORTED_RUNTIME_METHODS='["ccall"]' -sEXIT_RUNTIME=0 \
+//     -I <stdexec>/include --pre-js jspi-pre.js --post-js jspi-entry.js \
+//     jspi_smoke.cpp -o jspi_smoke.html
+// The title ends in -PASS when driven through jspi-entry.js.
 
 #include <stdexec/execution.hpp>
 
 #include <emscripten.h>
 #include <cstdio>
 #include <string>
+#include <thread>
+#include <utility>
 
 namespace {
-
-void mark(const char* m) {
+void mark(const char* message) {
     emscripten_run_script(
-        (std::string("document.title += '") + m + "';").c_str());
+        (std::string("document.title += '") + message + "';").c_str());
 }
 
-}  // namespace
+struct BrowserSender {
+    using sender_concept = stdexec::sender_t;
+
+    template <class Self, class Env>
+    static consteval auto get_completion_signatures() {
+        return stdexec::completion_signatures<stdexec::set_value_t()>{};
+    }
+
+    bool* completed;
+    std::thread::id mainThread;
+
+    template <class Receiver>
+    struct Operation {
+        bool* completed;
+        std::thread::id mainThread;
+        Receiver receiver;
+
+        void start() noexcept {
+            emscripten_async_call(&fire, this, 0);
+        }
+
+        static void fire(void* pointer) {
+            auto* self = static_cast<Operation*>(pointer);
+            *self->completed = std::this_thread::get_id() == self->mainThread;
+            mark(" M4-resumed");
+            self->receiver.set_value();
+        }
+    };
+
+    template <class Receiver>
+    auto connect(Receiver receiver) const {
+        return Operation<Receiver>{completed, mainThread, std::move(receiver)};
+    }
+};
+}
 
 int main() {
     mark(" M2-main");
-    emscripten_sleep(50);
-    mark(" M2c-slept50");
-    stdexec::run_loop loop;
-    bool scheduled = false;
-
-    // 100ms after main suspends, finish() the loop from a fresh browser
-    // callback stack -- this resolves the parked wait_for_item().
-    emscripten_async_call(
-        [](void* p) {
-            mark(" FINISH-FIRED");
-            static_cast<stdexec::run_loop*>(p)->finish();
-        }, &loop,
-        0);
-
-    // The schedule op pushes immediately and executes inline (before the
-    // park); the loop then parks on the empty queue until finish().
+    bool completed = false;
+    const auto mainThread = std::this_thread::get_id();
     mark(" M3-parking");
-    auto opt = stdexec::sync_wait(
-        stdexec::schedule(loop.get_scheduler()) | stdexec::then([&] {
-            scheduled = true;
-            mark(" M3b-task");
-        }));
-
-    // finish() completes the loop with set_stopped: disengaged optional.
-    bool stopped = !opt.has_value();
-    mark(stopped ? " M4-resumed" : " M4-completed-inline");
-    std::printf("scheduled=%d stopped=%d\n", scheduled ? 1 : 0,
-                stopped ? 1 : 0);
-    if (stopped) {
-        std::printf("PASS: parked under JSPI and resumed via finish\n");
+    auto result = stdexec::sync_wait(BrowserSender{&completed, mainThread});
+    const bool pass = result.has_value() && completed;
+    std::printf("completed=%d\n", completed ? 1 : 0);
+    if (pass) {
+        std::printf("PASS: sync_wait parked under JSPI and resumed\n");
         emscripten_run_script(
             "document.body.textContent += 'PASS-JSPI'; "
             "document.title += '-PASS'");

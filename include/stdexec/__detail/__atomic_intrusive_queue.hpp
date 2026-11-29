@@ -71,10 +71,16 @@ namespace STDEXEC
     constexpr void wait_for_item() noexcept
     {
 #if defined(__EMSCRIPTEN__) && defined(STDEXEC_EMSCRIPTEN_JSPI)
-      // JSPI: park the whole wasm stack on a one-shot promise that push()
-      // resolves -- event-driven, zero polling. The stack resumes the
-      // moment an item arrives; the caller re-checks its predicate after
-      // resuming.
+      if (STDEXEC::__jspi::use_native_wait()) {
+        __head_.wait(nullptr);
+        return;
+      }
+#if defined(__EMSCRIPTEN_SHARED_MEMORY__)
+      // Work may already have arrived before this wait started. A producer
+      // on another runtime resolves through the owning runtime's event queue,
+      // which cannot run until the promise below has been installed.
+      if (__head_.load(__std::memory_order_acquire) != nullptr) return;
+#endif
       STDEXEC::__jspi::park(STDEXEC::__jspi::handle_of(this));
 #else
       // Wait until the queue has an item in it:

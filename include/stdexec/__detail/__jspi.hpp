@@ -25,6 +25,10 @@
 //     when nothing is parked on that handle).
 //
 // Handles are the waitable object's address, so multiple run_loops coexist.
+// With shared memory, each parked handle also records its waiting pthread.
+// Producers route the resolve to that pthread's JS realm; they never assume
+// that their own globalThis contains the promise. Main-runtime waits use JSPI,
+// while worker run_loops wait on native atomics.
 //
 // Build requirement: link with `-sJSPI` (or `-sASYNCIFY`) and define
 // `STDEXEC_EMSCRIPTEN_JSPI=1` on the compile line. Without the opt-in
@@ -36,6 +40,12 @@
 #include <cstdint>
 #include <emscripten.h>
 #include <emscripten/em_js.h>
+
+#if defined(__EMSCRIPTEN_SHARED_MEMORY__)
+#include <emscripten/threading.h>
+#include <mutex>
+#include <unordered_map>
+#endif
 
 namespace STDEXEC {
   namespace __jspi {
@@ -51,8 +61,53 @@ namespace STDEXEC {
       }
     });
 
+#if defined(__EMSCRIPTEN_SHARED_MEMORY__)
+    inline auto waiters() -> std::unordered_map<std::uintptr_t, pthread_t>& {
+      static std::unordered_map<std::uintptr_t, pthread_t> value;
+      return value;
+    }
+
+    inline auto waiters_mutex() -> std::mutex& {
+      static std::mutex value;
+      return value;
+    }
+#endif
+
     inline void resolve(std::uintptr_t handle) noexcept {
+#if defined(__EMSCRIPTEN_SHARED_MEMORY__)
+      // Each JS realm has its own pending map. Route the resolve to the
+      // runtime that owns the parked promise rather than resolving locally.
+      pthread_t target{};
+      {
+        auto& waits = waiters();
+        std::lock_guard lock{waiters_mutex()};
+        const auto it = waits.find(handle);
+        if (it == waits.end()) return;
+        target = it->second;
+      }
+      if (pthread_equal(target, pthread_self())) {
+        __stdexec_jspi_resolve(handle);
+      } else {
+        constexpr EM_FUNC_SIGNATURE signature =
+          EM_FUNC_SIG_WITH_N_PARAMETERS(1) |
+          EM_FUNC_SIG_SET_PARAM(0, EM_FUNC_SIG_PARAM_P);
+        emscripten_dispatch_to_thread_async(
+          target, signature, __stdexec_jspi_resolve, nullptr,
+          reinterpret_cast<void*>(handle));
+      }
+#else
       __stdexec_jspi_resolve(handle);
+#endif
+    }
+
+    inline bool use_native_wait() noexcept {
+#if defined(__EMSCRIPTEN_SHARED_MEMORY__)
+      // Workers can block on native atomics. The main runtime instead needs
+      // JSPI so that its browser event loop continues to run.
+      return !emscripten_is_main_runtime_thread();
+#else
+      return false;
+#endif
     }
 
     // Park side: one-shot promise, settled by resolve(handle). EM_ASYNC_JS
@@ -65,6 +120,19 @@ namespace STDEXEC {
     });
 
     inline void park(std::uintptr_t handle) noexcept {
+#if defined(__EMSCRIPTEN_SHARED_MEMORY__)
+      struct registration {
+        std::uintptr_t handle;
+        explicit registration(std::uintptr_t value) : handle(value) {
+          std::lock_guard lock{waiters_mutex()};
+          waiters()[handle] = pthread_self();
+        }
+        ~registration() {
+          std::lock_guard lock{waiters_mutex()};
+          waiters().erase(handle);
+        }
+      } wait{handle};
+#endif
       __stdexec_jspi_park(handle);
     }
 
