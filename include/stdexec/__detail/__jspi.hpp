@@ -11,16 +11,11 @@
 
 // Event-loop-driven wait for blocking primitives (Emscripten, opt-in).
 //
-// On the web the browser owns the event loop: a thread-level blocking wait
-// (as sync_wait's run_loop does natively) starves rAF/timer callbacks and
-// deadlocks. When the consumer opts in, the wait parks on a one-shot
-// promise that the queue's push side resolves:
+// The main browser runtime must not block its event loop. When the consumer
+// opts in, waits park on a one-shot promise that the queue's push side resolves:
 //
 //   wait_for_item(): __jspi::park(handle)  -- EM_ASYNC_JS import; under
-//     -sJSPI it is a Suspending import (whole wasm stack switched out until
-//     the promise settles), under -sASYNCIFY it unwinds/rewinds. Either way
-//     the browser gets a full turn and the stack resumes the moment the
-//     queue's notify runs -- zero polling.
+//     -sJSPI it is a Suspending import, under -sASYNCIFY it unwinds/rewinds.
 //   push(): __jspi::resolve(handle)  -- settles the parked promise (no-op
 //     when nothing is parked on that handle).
 //
@@ -31,9 +26,11 @@
 // while worker run_loops wait on native atomics.
 //
 // Build requirement: link with `-sJSPI` (or `-sASYNCIFY`) and define
-// `STDEXEC_EMSCRIPTEN_JSPI=1` on the compile line. Without the opt-in
-// define this header is empty and the native blocking path is
-// byte-identical to before.
+// `STDEXEC_EMSCRIPTEN_JSPI=1` on the compile line. Without the opt-in define
+// this header is empty and the native blocking path is byte-identical.
+// With shared memory, define STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION in exactly
+// one translation unit of each final binary. EM_JS metadata otherwise has
+// duplicate definitions when this header is used by multiple linked objects.
 
 #if defined(__EMSCRIPTEN__) && defined(STDEXEC_EMSCRIPTEN_JSPI)
 
@@ -50,6 +47,7 @@
 namespace STDEXEC {
   namespace __jspi {
 
+#if defined(STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION) || !defined(__EMSCRIPTEN_SHARED_MEMORY__)
     // Resolve side: settle the parked promise for `handle`, if any. Safe to
     // call when nothing is parked (the JS map lookup misses).
     EM_JS(void, __stdexec_jspi_resolve, (std::uintptr_t handle), {
@@ -60,6 +58,9 @@ namespace STDEXEC {
         wake();
       }
     });
+#else
+    extern "C" void __stdexec_jspi_resolve(std::uintptr_t handle);
+#endif
 
 #if defined(__EMSCRIPTEN_SHARED_MEMORY__)
     inline auto waiters() -> std::unordered_map<std::uintptr_t, pthread_t>& {
@@ -114,10 +115,14 @@ namespace STDEXEC {
     // (file scope: the macro expands to an import declaration plus JS
     // metadata and cannot live inside a class). Under -sJSPI the import is
     // Suspending-wrapped automatically; under -sASYNCIFY it unwinds.
+#if defined(STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION) || !defined(__EMSCRIPTEN_SHARED_MEMORY__)
     EM_ASYNC_JS(void, __stdexec_jspi_park, (std::uintptr_t handle), {
       const pending = (globalThis.__stdexecPending ??= new Map());
       return new Promise((wake) => pending.set(handle, wake));
     });
+#else
+    extern "C" void __stdexec_jspi_park(std::uintptr_t handle);
+#endif
 
     inline void park(std::uintptr_t handle) noexcept {
 #if defined(__EMSCRIPTEN_SHARED_MEMORY__)

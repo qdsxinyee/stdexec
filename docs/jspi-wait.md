@@ -50,6 +50,13 @@ Worker. It cannot be used as a cross-Worker wake-up registry. Therefore:
   parking. The non-pthread path retains the previous single-runtime behavior.
 - `sync_wait`, scheduler and sender APIs, and `static_thread_pool` are unchanged.
 
+When a shared-memory binary links multiple translation units, define
+`STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION` before including stdexec in exactly one
+of them. This emits the `EM_JS` definitions; the other translation units see
+declarations. Emscripten's generated JS metadata otherwise has duplicate
+symbols. This is a source-level implementation switch, not an extra library or
+link dependency. Non-pthread, single-runtime consumers do not need it.
+
 The deployment must permit `SharedArrayBuffer`, normally with these headers:
 
 ```text

@@ -8,7 +8,10 @@
 //     -DSTDEXEC_EMSCRIPTEN_JSPI=1 -sEXIT_RUNTIME=0 \
 //     -I <stdexec>/include jspi_pthread_smoke.cpp -o jspi_pthread_smoke.html
 // Serve with COOP=same-origin and COEP=require-corp. The title ends in PASS.
+// STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION below emits the EM_JS definitions
+// exactly once; multi-TU consumers should do the same in one source file.
 
+#define STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION
 #include <stdexec/execution.hpp>
 
 #include <emscripten.h>
