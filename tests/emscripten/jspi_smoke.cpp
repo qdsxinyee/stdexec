@@ -7,9 +7,10 @@
 //     -sINVOKE_RUN=0 -sJSPI_EXPORTS='["_main"]' \
 //     -sEXPORTED_RUNTIME_METHODS='["ccall"]' -sEXIT_RUNTIME=0 \
 //     -I <stdexec>/include --pre-js jspi-pre.js --post-js jspi-entry.js \
-//     jspi_smoke.cpp -o jspi_smoke.html
+//     jspi_smoke.cpp jspi_smoke_other_tu.cpp -o jspi_smoke.html
 // The title ends in -PASS when driven through jspi-entry.js.
 
+#define STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION
 #include <stdexec/execution.hpp>
 
 #include <emscripten.h>
@@ -17,6 +18,8 @@
 #include <string>
 #include <thread>
 #include <utility>
+
+void jspi_smoke_other_tu();
 
 namespace {
 void mark(const char* message) {
@@ -61,6 +64,7 @@ struct BrowserSender {
 }
 
 int main() {
+    jspi_smoke_other_tu();
     mark(" M2-main");
     bool completed = false;
     const auto mainThread = std::this_thread::get_id();

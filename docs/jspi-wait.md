@@ -50,12 +50,14 @@ Worker. It cannot be used as a cross-Worker wake-up registry. Therefore:
   parking. The non-pthread path retains the previous single-runtime behavior.
 - `sync_wait`, scheduler and sender APIs, and `static_thread_pool` are unchanged.
 
-When a shared-memory binary links multiple translation units, define
+When an Emscripten binary links multiple translation units, define
 `STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION` before including stdexec in exactly one
 of them. This emits the `EM_JS` definitions; the other translation units see
 declarations. Emscripten's generated JS metadata otherwise has duplicate
-symbols. This is a source-level implementation switch, not an extra library or
-link dependency. Non-pthread, single-runtime consumers do not need it.
+symbols, with or without `-pthread`. This is a source-level implementation
+switch, not an extra library or link dependency. The rule also covers a
+single runtime; using one translation unit does not remove the need for the
+implementation definition in that unit.
 
 The deployment must permit `SharedArrayBuffer`, normally with these headers:
 
@@ -68,6 +70,7 @@ Cross-Origin-Embedder-Policy: require-corp
 
 `tests/emscripten/jspi_smoke.cpp` completes a minimal sender from a browser
 timer. The main runtime parks in `sync_wait` and resumes on its original thread.
+It links `jspi_smoke_other_tu.cpp` to cover the non-pthread multi-TU import rule.
 
 `tests/emscripten/jspi_pthread_smoke.cpp` drives two native-worker `run_loop`s,
 including 128 consecutive main-runtime waits and two concurrent schedules

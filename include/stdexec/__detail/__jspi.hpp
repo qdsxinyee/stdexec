@@ -28,9 +28,9 @@
 // Build requirement: link with `-sJSPI` (or `-sASYNCIFY`) and define
 // `STDEXEC_EMSCRIPTEN_JSPI=1` on the compile line. Without the opt-in define
 // this header is empty and the native blocking path is byte-identical.
-// With shared memory, define STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION in exactly
-// one translation unit of each final binary. EM_JS metadata otherwise has
-// duplicate definitions when this header is used by multiple linked objects.
+// Define STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION in exactly one translation
+// unit of each final binary. This applies with and without shared memory:
+// EM_JS metadata otherwise has duplicate definitions across linked objects.
 
 #if defined(__EMSCRIPTEN__) && defined(STDEXEC_EMSCRIPTEN_JSPI)
 
@@ -47,7 +47,7 @@
 namespace STDEXEC {
   namespace __jspi {
 
-#if defined(STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION) || !defined(__EMSCRIPTEN_SHARED_MEMORY__)
+#if defined(STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION)
     // Resolve side: settle the parked promise for `handle`, if any. Safe to
     // call when nothing is parked (the JS map lookup misses).
     EM_JS(void, __stdexec_jspi_resolve, (std::uintptr_t handle), {
@@ -115,7 +115,7 @@ namespace STDEXEC {
     // (file scope: the macro expands to an import declaration plus JS
     // metadata and cannot live inside a class). Under -sJSPI the import is
     // Suspending-wrapped automatically; under -sASYNCIFY it unwinds.
-#if defined(STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION) || !defined(__EMSCRIPTEN_SHARED_MEMORY__)
+#if defined(STDEXEC_EMSCRIPTEN_JSPI_IMPLEMENTATION)
     EM_ASYNC_JS(void, __stdexec_jspi_park, (std::uintptr_t handle), {
       const pending = (globalThis.__stdexecPending ??= new Map());
       return new Promise((wake) => pending.set(handle, wake));
